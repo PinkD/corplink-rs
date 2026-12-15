@@ -113,6 +113,12 @@ pub struct Config {
     /// "userid". Deployments whose login setting advertises a different
     /// account type (e.g. "email") can override it here.
     pub account_type: Option<String>,
+    /// Write the raw VPN list and connect responses from the server to this path
+    /// after every successful connect, e.g. to regenerate proxy routing rules from
+    /// the server-pushed split routes and domains. The file is replaced atomically
+    /// and created with mode 0600 on unix, since it describes the internal network.
+    /// Session material in the connect response (e.g. `sign_token`) is left out.
+    pub server_config_dump: Option<String>,
 }
 
 impl fmt::Display for Config {

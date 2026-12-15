@@ -38,6 +38,60 @@ const SIGN_SECRET: &[u8] = b"TOK@@AoNfRIX+3bla%";
 const SIGN_HASH_BLOCK_SIZE: usize = 64;
 const SIGN_HASH_OUTPUT_SIZE: usize = 32;
 
+// Top-level connect response fields kept in the server config dump. `setting`
+// (the routing policy, which is why the dump exists) is kept whole, including
+// fields this client doesn't model yet. Everything else is dropped by default:
+// the response also carries session material such as `sign_token` and
+// `identities` that must not end up on disk.
+const CONNECT_DUMP_FIELDS: &[&str] = &[
+    "ip",
+    "ip_mask",
+    "ipv6",
+    "mode",
+    "protocol_version",
+    "public_key",
+    "setting",
+];
+
+fn connect_for_dump(raw: &Value) -> Value {
+    match raw {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| CONNECT_DUMP_FIELDS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+/// Write `data` to `path` through a temp file and a rename, so readers never see a
+/// partial file. On unix the file is created with mode 0600.
+fn write_private_atomic(path: &str, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+
+    let tmp = format!("{path}.tmp");
+    // A leftover temp file would keep its old permissions, so always recreate it.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)
+}
+
 fn merge_additional_routes(
     mut routes: Vec<String>,
     additional_routes: &[String],
@@ -219,6 +273,9 @@ pub struct Client {
     probe_client: reqwest::Client,
     api_url: ApiUrl,
     date_offset_sec: i32,
+    // Raw `data` of the responses written by `server_config_dump`. Only filled when
+    // that option is set, so other runs don't pay for the clones.
+    raw_responses: HashMap<ApiName, Value>,
 }
 
 struct VpnProbeResponse {
@@ -340,6 +397,7 @@ impl Client {
             probe_client,
             api_url: ApiUrl::new(&conf_bak)?,
             date_offset_sec: 0,
+            raw_responses: HashMap::new(),
         })
     }
 
@@ -587,10 +645,18 @@ impl Client {
             format!("failed to parse response envelope for api {api:?}: {text}")
         })?;
         let data = match (raw.code, raw.data) {
-            (0, Some(v)) => Some(
-                serde_json::from_value::<T>(v)
-                    .with_context(|| format!("failed to parse response data for api {api:?}"))?,
-            ),
+            (0, Some(v)) => {
+                if self.conf.server_config_dump.is_some()
+                    && matches!(api, ApiName::ListVPN | ApiName::ConnectVPN)
+                {
+                    self.raw_responses.insert(api.clone(), v.clone());
+                }
+                Some(
+                    serde_json::from_value::<T>(v).with_context(|| {
+                        format!("failed to parse response data for api {api:?}")
+                    })?,
+                )
+            }
             _ => None,
         };
         let resp = Resp::<T> {
@@ -1266,6 +1332,28 @@ impl Client {
         }
     }
 
+    // Snapshot what the server handed out on this connect, before any local
+    // processing (route mode, additional routes, filters). A failure only warns:
+    // the dump is a convenience and must never block the connection.
+    fn dump_server_config(&self, path: &str, selected_vpn_id: i32) {
+        let dump = json!({
+            "captured_at": chrono::Utc::now().to_rfc3339(),
+            "server": self.conf.server,
+            "selected_vpn_id": selected_vpn_id,
+            "vpn_list": self.raw_responses.get(&ApiName::ListVPN),
+            "connect": self.raw_responses.get(&ApiName::ConnectVPN).map(connect_for_dump),
+        });
+        let result = serde_json::to_vec_pretty(&dump)
+            .context("failed to serialize server config")
+            .and_then(|data| {
+                write_private_atomic(path, &data).with_context(|| format!("failed to write {path}"))
+            });
+        match result {
+            Ok(()) => log::info!("server config dumped to {path}"),
+            Err(e) => log::warn!("failed to dump server config: {e:#}"),
+        }
+    }
+
     async fn fetch_peer_info(&mut self, public_key: &String) -> Result<RespWgInfo> {
         let mut otp = String::new();
         if let Some(code) = &self.conf.code {
@@ -1392,6 +1480,9 @@ impl Client {
             .clone();
         log::info!("try to get wg conf from remote");
         let wg_info = self.fetch_peer_info(&key).await?;
+        if let Some(path) = self.conf.server_config_dump.as_deref() {
+            self.dump_server_config(path, vpn.id);
+        }
         let mtu = wg_info.setting.vpn_mtu;
         let dns = wg_info.setting.vpn_dns;
         let peer_key = wg_info.public_key;
@@ -1689,12 +1780,59 @@ mod tests {
 
     use super::{
         encode_sign_header, hkdf_sha256, merge_additional_routes, resolve_additional_domains,
+        connect_for_dump, write_private_atomic,
         Client, ReqwestCookieStore,
     };
     use crate::api::ApiUrl;
     use crate::config::Config;
     use crate::resp::RespVpnInfo;
     use crate::utils::apply_route_filters;
+
+    #[test]
+    fn connect_dump_keeps_setting_and_drops_session_material() {
+        let raw = json!({
+            "ip": "192.168.1.2",
+            "ip_mask": "24",
+            "public_key": "peer-key",
+            "sign_token": "secret",
+            "identities": "who-am-i",
+            "future_field": 1,
+            "setting": { "vpn_route_split": ["10.0.0.0/8"], "unmodeled": { "a": 1 } }
+        });
+        let dumped = connect_for_dump(&raw);
+        let fields = dumped.as_object().unwrap();
+        assert!(!fields.contains_key("sign_token"));
+        assert!(!fields.contains_key("identities"));
+        assert!(!fields.contains_key("future_field"));
+        assert_eq!(fields["ip"], "192.168.1.2");
+        assert_eq!(fields["setting"], raw["setting"]);
+        assert_eq!(connect_for_dump(&json!("not an object")), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn write_private_atomic_replaces_file_with_private_mode() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("corplink-dump-test-{unique}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("server.json");
+        let path_str = path.to_str().unwrap();
+
+        write_private_atomic(path_str, b"old contents").unwrap();
+        write_private_atomic(path_str, b"new").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join("server.json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn hkdf_sha256_matches_rfc5869_case_1() {

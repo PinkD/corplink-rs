@@ -249,7 +249,12 @@ RUST_LOG=debug ./corplink-rs config.json
   // account type sent in the feilian_v1 login request ("userid" by default).
   // deployments whose login setting advertises another account type (e.g. "email")
   // can override it here
-  "account_type": "userid"
+  "account_type": "userid",
+  // after every successful connect, write the raw VPN list and connect responses from the
+  // server (split routes, split domains, DNS, MTU, ...) to this file, e.g. to generate
+  // proxy routing rules from them. session material (e.g. sign_token) is left out.
+  // replaced atomically, mode 0600. unset by default
+  "server_config_dump": "/etc/corplink/server-config.json"
 }
 ```
 
