@@ -38,6 +38,14 @@ const SIGN_SECRET: &[u8] = b"TOK@@AoNfRIX+3bla%";
 const SIGN_HASH_BLOCK_SIZE: usize = 64;
 const SIGN_HASH_OUTPUT_SIZE: usize = 32;
 
+fn vpn_label(vpn: &RespVpnInfo) -> &str {
+    if vpn.en_name.is_empty() {
+        &vpn.name
+    } else {
+        &vpn.en_name
+    }
+}
+
 fn merge_additional_routes(
     mut routes: Vec<String>,
     additional_routes: &[String],
@@ -1077,7 +1085,7 @@ impl Client {
                 Ok(response) => {
                     log::info!(
                         "server name {}, latency {}ms",
-                        vpn.en_name,
+                        vpn_label(&vpn),
                         response.latency_ms
                     );
                     let should_replace = match &fastest {
@@ -1133,7 +1141,7 @@ impl Client {
                     Ok(response) => {
                         log::info!(
                             "server name {}, latency {}ms",
-                            vpn.en_name,
+                            vpn_label(&vpn),
                             response.latency_ms
                         );
                         return Some(SelectedVpn {
@@ -1324,15 +1332,17 @@ impl Client {
             vpn_info.len(),
             vpn_info
                 .iter()
-                .map(|i| i.en_name.clone())
+                .map(|i| vpn_label(i).to_string())
                 .collect::<Vec<String>>()
         );
         let filtered_vpn = vpn_info
             .into_iter()
             .filter(|vpn| {
                 if let Some(server_name) = self.conf.vpn_server_name.clone() {
-                    if vpn.en_name != server_name {
-                        log::info!("skip {}, expect {}", vpn.en_name, server_name);
+                    // Some deployments leave en_name empty and only populate the
+                    // localized name, so match either to keep those selectable.
+                    if vpn.en_name != server_name && vpn.name != server_name {
+                        log::info!("skip {}, expect {}", vpn_label(vpn), server_name);
                         return false;
                     }
                 }
@@ -1350,7 +1360,7 @@ impl Client {
                     _ => {
                         log::info!(
                             "server name {} is not support {} wg for now",
-                            vpn.en_name,
+                            vpn_label(vpn),
                             mode
                         );
                         false
@@ -1382,7 +1392,7 @@ impl Client {
             Ok(ip) => SocketAddr::new(ip, vpn.vpn_port).to_string(),
             Err(_) => format!("{}:{}", vpn.ip, vpn.vpn_port),
         };
-        log::info!("try connect to {}, address {}", vpn.en_name, vpn_addr);
+        log::info!("try connect to {}, address {}", vpn_label(vpn), vpn_addr);
 
         let key = self
             .conf
