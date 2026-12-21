@@ -1,31 +1,74 @@
 name: test
 
 on:
+  pull_request:
+    branches:
+      - master
   push:
     branches:
       - test
 
+permissions:
+  contents: read
+
 jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.23.1'
+          cache: false
+      - name: Prepare Rust and libclang
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+      - name: Build libwg
+        working-directory: libwg/wireguard-go
+        run: |
+          printf 'package main\n\nconst Version = "%s"\n' "$(git rev-parse --short HEAD)" > libwg/version.go
+          CGO_ENABLED=1 go build -trimpath -buildmode=c-archive -o ../libwg.a ./libwg
+      - name: Format check for 802.1X sources
+        run: rustfmt +stable --edition 2021 --check src/network_auth.rs
+      - name: Run Rust tests
+        run: cargo +stable test --locked
+      - name: Clippy
+        run: cargo +stable clippy --locked --all-targets
+
   build-windows:
-    name: build-windows
+    name: build and test Windows
     runs-on: windows-latest
     steps:
-      - name: checkout code
-        uses: actions/checkout@v4
-      - name: setup go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
         with:
-          go-version: '>=1.22.0'
-      - name: build libwg
-        run: cd libwg && ./build.ps1
-      - name: rust install gnu toolchain
-        run: rustup toolchain install stable-gnu
-      - name: rust use gnu toolchain
-        run: rustup default stable-x86_64-pc-windows-gnu
-      - name: build package
-        run: cargo build --release
-      - name: build check result
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.23.1'
+          cache: false
+      - name: Build libwg
+        working-directory: libwg/wireguard-go
+        run: |
+          $version = git rev-parse --short HEAD
+          "package main`n`nconst Version = `"$version`"" | Set-Content -Encoding ascii libwg/version.go
+          $env:CGO_ENABLED = '1'
+          go build -trimpath -buildmode=c-archive -o ../libwg.a ./libwg
+      - name: Install Rust GNU toolchain
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy
+      - name: Run Rust tests
+        run: cargo +stable-x86_64-pc-windows-gnu test --locked
+      - name: Clippy
+        run: cargo +stable-x86_64-pc-windows-gnu clippy --locked --all-targets
+      - name: Build release package
+        if: github.event_name == 'push'
+        run: cargo +stable-x86_64-pc-windows-gnu build --locked --release
+      - name: Archive release package
+        if: github.event_name == 'push'
         run: |
           Move-Item -Path "target/release/corplink-rs.exe" -Destination "."
           Move-Item -Path "config/config.json" -Destination "."
-          Compress-Archive -Path corplink-rs.exe,config.json -Destination corplink-rs-${{ github.ref_name }}-windows.zip
+          Compress-Archive -Path corplink-rs.exe,config.json -Destination "corplink-rs-$env:GITHUB_REF_NAME-windows.zip"

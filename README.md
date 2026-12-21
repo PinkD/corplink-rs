@@ -136,6 +136,77 @@ macos 要求 tun 设备的名称满足正则表达式 `utun[0-9]*` ，因此需�
 RUST_LOG=debug ./corplink-rs config.json
 ```
 
+## 802.1X 网络认证
+
+`8021x` 可以手动配置，也可以复用本项目的飞连账号登录来读取服务端下发的 802.1X 配置和凭据。飞连账号模式使用配置文件中的 `company_name`、`username`、`password`、`platform` 等登录设置；首次运行会像 VPN 模块一样完成账号登录。Wi-Fi 凭据需要二次验证时，命令会交互式请求邮件、手机或 OTP 验证码。
+
+飞连账号模式要求系统信任飞连服务的 HTTPS 证书。如使用企业内部 CA，请先安装对应的根证书。当前支持 PEAP-MSCHAPv2，可识别服务端下发的 `peap` 和 `eap-peap`，不区分大小写。EAP-TLS 证书申请和飞连专用 EAP 模块依赖官方客户端的证书/驱动组件，当前不由本项目实现。服务端只下发这类配置时，命令会明确报错。
+
+需要选定网卡的命令会先读取环境变量 `CORPLINK_8021X_INTERFACE`。它可以是网卡名称或接口索引，Windows 也接受接口 GUID。未设置时，程序只在对应类型恰好有一块候选网卡时自动选择；如果有多块、没有匹配，或环境变量无效，命令会报错而不是尝试其他网卡。`status` 用于查看网卡状态，不受该变量影响。
+
+### Linux（NetworkManager）
+
+```bash
+# 仅完成飞连/飞书登录；二维码图片临时保存在 config.json 同目录
+corplink-rs 8021x feilian config.json login
+
+# 使用现有飞连账号配置登录并连接服务端下发的员工有线网络
+corplink-rs 8021x feilian config.json wired
+
+# 连接服务端下发的员工 Wi-Fi；SSID 只有一个时可以省略
+corplink-rs 8021x feilian config.json wifi 'Office SSID'
+
+# 仅当员工 Wi-Fi 隐藏 SSID 时启用定向探测，附近设备可能看到被探测的网络名称
+CORPLINK_8021X_HIDDEN=1 corplink-rs 8021x feilian config.json wifi 'Office SSID'
+
+# 只有一块由 NetworkManager 管理的有线网卡时，无需配置环境变量
+corplink-rs 8021x add-wired office --identity 'user@example.com' --inner mschapv2 --ca /path/to/ca.pem --domain radius.example.com
+corplink-rs 8021x add-wifi office-wifi 'Office SSID' --identity 'user@example.com' --inner mschapv2 --ca /path/to/ca.pem --domain radius.example.com
+
+# 多网卡时可通过环境变量选择；也可用 ip link show 查接口索引
+CORPLINK_8021X_INTERFACE=eth0 corplink-rs 8021x add-wired office --identity 'user@example.com' --inner mschapv2 --ca /path/to/ca.pem --domain radius.example.com
+
+corplink-rs 8021x status
+# 使用创建时输出的 UUID；连接和删除不需要选择网卡
+corplink-rs 8021x connect <UUID>
+corplink-rs 8021x delete <UUID>
+```
+
+手动创建的配置请使用网络管理员提供的 CA 证书和认证服务器域名后缀，CA 文件需保留在配置路径。可按管理员要求添加 `--anonymous-identity 'anonymous@example.com'`，避免在 PEAP 外层发送真实身份。
+
+飞连账号模式使用系统 CA 库和服务端下发的认证服务器域名校验。身份和密码通过权限为 `0600` 的临时文件交给 `nmcli`，激活命令结束后删除该文件。连接配置不保存密码，仅在 NetworkManager 运行期间存在，重启后需重新执行连接命令。创建配置和连接可能需要系统授权。
+
+### Windows
+
+向网络管理员获取 `LANProfile`（有线）或 `WLANProfile`（企业 Wi-Fi）XML。证书信任和认证服务器名称由 XML 指定。有线依赖 Wired AutoConfig (`dot3svc`)，无线依赖 WLAN AutoConfig (`WlanSvc`)。有线导入、重新认证或删除请使用管理员 PowerShell。
+
+```powershell
+# 仅完成飞连/飞书登录；二维码图片临时保存在 config.json 同目录
+.\corplink-rs.exe 8021x feilian .\config.json login
+
+# 使用现有飞连账号配置登录并连接服务端下发的员工有线网络
+.\corplink-rs.exe 8021x feilian .\config.json wired
+
+# 连接服务端下发的员工 Wi-Fi；SSID 只有一个时可以省略
+.\corplink-rs.exe 8021x feilian .\config.json wifi "Office SSID"
+
+.\corplink-rs.exe 8021x status wired
+.\corplink-rs.exe 8021x add-wired ".\office-lan.xml"
+.\corplink-rs.exe 8021x connect wired
+
+# 多块同类型网卡时，可以用名称、InterfaceIndex 或 InterfaceGuid 选择
+Get-NetAdapter -Physical | Select-Object Name, InterfaceIndex, InterfaceGuid
+$env:CORPLINK_8021X_INTERFACE = 'Wi-Fi 2'
+.\corplink-rs.exe 8021x status wifi
+.\corplink-rs.exe 8021x add-wifi ".\Office profile.xml"
+.\corplink-rs.exe 8021x connect wifi "Office profile"
+Remove-Item Env:CORPLINK_8021X_INTERFACE
+```
+
+无线配置仅导入到当前 Windows 用户。`connect wifi` 使用 `WLANProfile` XML 中的 `name`，可再指定一个 SSID。飞连账号模式会创建系统 PEAP 配置并调用 WLAN API 写入当前用户凭据；有线模式需要管理员权限，并通过 `netsh lan set eapuserdata` 写入当前用户凭据。若有线网卡已有组策略 PEAP 配置，程序会复用其证书和服务器校验设置，只更新当前用户凭据并重连。命令会短暂生成有线凭据 XML，操作完成后删除；凭据不会写入项目配置文件。
+
+如需删除配置，使用 `8021x delete wired` 或 `8021x delete wifi "Office profile"`。请选择正确的网卡；导入可能替换已有配置，重新认证或删除活动配置可能中断网络。
+
 # 配置文件实例
 
 最小配置

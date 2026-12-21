@@ -2,6 +2,7 @@ mod api;
 mod client;
 mod config;
 mod dns;
+mod network_auth;
 mod qrcode;
 mod resp;
 mod state;
@@ -72,6 +73,14 @@ async fn run() -> Result<()> {
     //  because `check_privilege` will call sudo and drop env if you're not root
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("8021x") {
+        if args.get(1).map(String::as_str) == Some("feilian") {
+            return network_auth::run_feilian(&args[2..]).await;
+        }
+        return network_auth::run(&args[1..]);
+    }
+
     print_version();
 
     let conf_file = parse_arg();
@@ -99,7 +108,7 @@ async fn run() -> Result<()> {
     let dns_backup_filename = conf.dns_backup_filename.clone();
 
     if conf.server.is_none() {
-        let resp = client::get_company_url(conf.company_name.as_str())
+        let resp = client::get_company_url(conf.company_name.as_str(), client::ClientMode::Vpn)
             .await
             .with_context(|| {
                 format!(
