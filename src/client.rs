@@ -216,11 +216,10 @@ pub enum ClientMode {
     NetworkAuth,
 }
 
-fn corplink_client_builder(mode: ClientMode) -> ClientBuilder {
+fn corplink_client_builder() -> ClientBuilder {
     ClientBuilder::new()
-        // Preserve the existing VPN behavior for deployments with private CAs.
-        .danger_accept_invalid_certs(mode == ClientMode::Vpn)
-        .https_only(mode == ClientMode::NetworkAuth)
+        // CorpLink deployments may use certificates signed by their own CA.
+        .danger_accept_invalid_certs(true)
         // for debug
         // .proxy(reqwest::Proxy::all("socks5://192.168.111.233:8001").unwrap())
         .user_agent(format!(
@@ -270,10 +269,9 @@ unsafe impl Send for Client {}
 
 unsafe impl Sync for Client {}
 
-pub async fn get_company_url(code: &str, mode: ClientMode) -> anyhow::Result<RespCompany> {
+pub async fn get_company_url(code: &str) -> anyhow::Result<RespCompany> {
     let c = ClientBuilder::new()
-        .danger_accept_invalid_certs(mode == ClientMode::Vpn)
-        .https_only(mode == ClientMode::NetworkAuth)
+        .danger_accept_invalid_certs(true)
         .build()
         .context("build client")?;
     let mut m = Map::new();
@@ -362,11 +360,11 @@ impl Client {
         let cookie_store = Arc::new(CookieStoreMutex::new(cookie_store));
 
         // Keep probe responses out of the shared cookie store until an endpoint is selected.
-        let probe_client = corplink_client_builder(mode)
+        let probe_client = corplink_client_builder()
             .default_headers(headers.clone())
             .build()
             .context("build VPN probe HTTP client")?;
-        let c = corplink_client_builder(mode)
+        let c = corplink_client_builder()
             .cookie_provider(Arc::clone(&cookie_store))
             .default_headers(headers)
             .build()
@@ -618,7 +616,6 @@ impl Client {
             .text()
             .await
             .with_context(|| format!("failed to read response body for api {api:?}"))?;
-        let redact_response = self.mode == ClientMode::NetworkAuth;
         // Parse the envelope generically first. When the server-side session has
         // expired the server returns a non-zero code (e.g. 101) with a `data`
         // whose shape doesn't match T (ListVPN, for instance, gets an object where
@@ -627,11 +624,7 @@ impl Client {
         // run dead with a confusing parse error. So only coerce `data` into T once
         // we know code == 0; otherwise keep the code/message so callers can react.
         let raw: Resp<Value> = serde_json::from_str(&text).with_context(|| {
-            if redact_response {
-                format!("failed to parse response envelope for api {api:?} (response redacted)")
-            } else {
-                format!("failed to parse response envelope for api {api:?}: {text}")
-            }
+            format!("failed to parse response envelope for api {api:?}: {text}")
         })?;
         let data = match (raw.code, raw.data) {
             (0, Some(v)) => Some(
@@ -646,11 +639,7 @@ impl Client {
             data,
             action: raw.action,
         };
-        if redact_response {
-            log::debug!("api {api:?} response received (body redacted)");
-        } else {
-            log::debug!("api {:#?} resp: {:#?}", api, resp);
-        }
+        log::debug!("api {:#?} resp: {:#?}", api, resp);
         Ok(resp)
     }
 
@@ -1058,7 +1047,7 @@ impl Client {
                         let url = Url::parse(&otp_uri).context("failed to parse otp uri")?;
                         for (k, v) in url.query_pairs() {
                             if k == "secret" {
-                                log::info!("got 2fa token");
+                                log::info!("got 2fa token: {}", &v);
                                 self.conf.code = Some(v.to_string());
                                 self.conf.save().await?;
                                 break;
@@ -1111,7 +1100,7 @@ impl Client {
             let url = Url::parse(&otp_uri).context("failed to parse otp uri")?;
             for (k, v) in url.query_pairs() {
                 if k == "secret" {
-                    log::info!("got 2fa token");
+                    log::info!("got 2fa token: {}", &v);
                     self.conf.code = Some(v.to_string());
                     self.conf.save().await?;
                     break;

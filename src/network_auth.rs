@@ -29,8 +29,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         .await
         .with_context(|| format!("failed to load account config {config_file}"))?;
     if conf.server.is_none() {
-        let company =
-            crate::client::get_company_url(&conf.company_name, ClientMode::NetworkAuth).await?;
+        let company = crate::client::get_company_url(&conf.company_name).await?;
         conf.server = Some(company.domain);
         conf.save().await.context("failed to save company server")?;
     }

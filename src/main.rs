@@ -106,7 +106,7 @@ async fn run() -> Result<()> {
     let dns_backup_filename = conf.dns_backup_filename.clone();
 
     if conf.server.is_none() {
-        let resp = client::get_company_url(conf.company_name.as_str(), client::ClientMode::Vpn)
+        let resp = client::get_company_url(conf.company_name.as_str())
             .await
             .with_context(|| {
                 format!(
