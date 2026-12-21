@@ -27,6 +27,7 @@ use config::{Config, WgConf};
 
 fn print_usage_and_exit(name: &str, conf: &str) {
     println!("usage:\n\t{} {}", name, conf);
+    println!("\t{} 8021x feilian <config.json> <login|wired|wifi>", name);
     exit(1);
 }
 
@@ -75,10 +76,7 @@ async fn run() -> Result<()> {
 
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("8021x") {
-        if args.get(1).map(String::as_str) == Some("feilian") {
-            return network_auth::run_feilian(&args[2..]).await;
-        }
-        return network_auth::run(&args[1..]);
+        return network_auth::run(&args[1..]).await;
     }
 
     print_version();

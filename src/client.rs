@@ -875,30 +875,11 @@ impl Client {
         token: &String,
     ) -> Result<String> {
         log::info!("starting third-party authorization flow ({method})");
-        // Keep CLI VPN login usable over SSH. Only 802.1X writes a temporary PNG.
-        let _qr_file = if self.mode == ClientMode::NetworkAuth {
-            let qr = TerminalQrCode::from_bytes(url.as_bytes())?;
-            let config = self.conf.conf_file.as_deref().context("missing config file")?;
-            let dir = path::Path::new(config).parent().unwrap_or(path::Path::new("."));
-            match qr.temporary_png(dir) {
-                Ok(file) => {
-                    println!("Feilian login QR image: {}", file.path().display());
-                    Some(file)
-                }
-                Err(error) => {
-                    log::warn!("failed to save login QR image: {error}");
-                    qr.print();
-                    None
-                }
-            }
-        } else {
-            println!("Please scan the QR code or visit the following link to sign in:\n{url}");
-            match TerminalQrCode::from_bytes(url.as_bytes()) {
-                Ok(qr) => qr.print(),
-                Err(error) => log::warn!("failed to generate QR code: {error}"),
-            }
-            None
-        };
+        println!("Please scan the QR code or visit the following link to sign in:\n{url}");
+        match TerminalQrCode::from_bytes(url.as_bytes()) {
+            Ok(qr) => qr.print(),
+            Err(error) => log::warn!("failed to generate qr code: {error}"),
+        }
         // Some servers invalidate the auth ticket on the first check, so
         // polling is opt-in via poll_tps_auth. It now applies to every TPS
         // platform so unattended setups (headless boxes, routers, containers)

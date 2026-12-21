@@ -1,10 +1,7 @@
 use qrcode::{EcLevel, QrCode, Version};
-use std::path::Path;
-use tempfile::NamedTempFile;
 use terminal_graphics::Colour;
 use terminal_graphics::Display;
 
-const QR_MODULE_PIXELS: u32 = 8;
 const QR_MIN_VERSION: i16 = 20;
 const QR_MAX_VERSION: i16 = 40;
 const QR_VERSION_STEP: i16 = 4;
@@ -67,37 +64,5 @@ impl TerminalQrCode {
             println!();
         }
         display.print();
-    }
-
-    pub fn temporary_png(&self, directory: &Path) -> anyhow::Result<NamedTempFile> {
-        let mut file = tempfile::Builder::new()
-            .prefix("feilian-login-")
-            .suffix(".png")
-            .tempfile_in(directory)?;
-        self.code
-            .render::<image::Luma<u8>>()
-            .module_dimensions(QR_MODULE_PIXELS, QR_MODULE_PIXELS)
-            .build()
-            .write_to(file.as_file_mut(), image::ImageFormat::Png)?;
-        Ok(file)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_images_are_unique_and_removed_on_drop() {
-        let dir = tempfile::tempdir().unwrap();
-        let qr = TerminalQrCode::from_bytes(b"https://example.com/login").unwrap();
-        let first = qr.temporary_png(dir.path()).unwrap();
-        let second = qr.temporary_png(dir.path()).unwrap();
-        assert_ne!(first.path(), second.path());
-        let path = first.path().to_owned();
-        assert!(image::open(&path).is_ok());
-        drop(first);
-        assert!(!path.exists());
-        assert!(second.path().exists());
     }
 }

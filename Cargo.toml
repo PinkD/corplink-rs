@@ -20,7 +20,6 @@ serde = { version = "1.0", features = ["derive"] }
 cookie = "0.18"
 cookie_store = "0.22"
 reqwest_cookie_store = "0.9"
-tempfile = "3"
 tinytemplate = "1.2"
 md5 = "0.7"
 sha2 = "0.10"
@@ -34,7 +33,6 @@ rand = "0.8"
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 httpdate = "1.0"
 chrono = "0.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
 cfg-if = "1.0"
 # linux privilege check
 sudo = "0.6"
