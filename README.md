@@ -138,18 +138,20 @@ RUST_LOG=debug ./corplink-rs config.json
 
 ## 802.1X 网络认证
 
-使用 `8021x` 子命令复用飞连账号登录，获取员工有线网络或企业 Wi-Fi 的 802.1X 用户名和密码。命令使用配置文件中的 `company_name`、`username`、`password`、`platform` 等登录设置，与 VPN 登录流程一致，支持飞书扫码登录。服务端要求 Wi-Fi 凭据二次验证时，命令会交互式请求邮件、手机或 OTP 验证码。
+使用 `network` 子命令复用飞连账号登录，获取员工有线网络或企业 Wi-Fi 的 802.1X 用户名和密码。命令使用配置文件中的 `company_name`、`username`、`password`、`platform` 等登录设置，与 VPN 登录流程一致，支持飞书扫码登录。服务端要求 Wi-Fi 凭据二次验证时，命令会交互式请求邮件、手机或 OTP 验证码。
 
 ```bash
-# 仅完成飞连登录并保存会话
-corplink-rs 8021x feilian config.json login
-
 # 获取有线 802.1X 用户名和密码
-corplink-rs 8021x feilian config.json wired
+corplink-rs network --type wired
 
 # 获取企业 Wi-Fi 802.1X 用户名和密码
-corplink-rs 8021x feilian config.json wifi
+corplink-rs network --type wifi
+
+# 使用指定的配置文件
+corplink-rs network --config custom.json --type wifi
 ```
+
+`--type`（`-t`）为必填参数，支持 `wifi` 和 `wired`。`--config`（`-c`）为可选参数，默认为 `config.json`。获取凭据时会在需要时自动完成飞连登录。
 
 在 Windows PowerShell 中将 `corplink-rs` 替换为 `.\corplink-rs.exe`。已有 VPN 配置文件也可用于此命令，无需管理员权限。
 
