@@ -210,12 +210,6 @@ fn encode_sign_header(signing_input_params: u64, signing_result: &[u8]) -> Strin
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ClientMode {
-    Vpn,
-    NetworkAuth,
-}
-
 fn corplink_client_builder() -> ClientBuilder {
     ClientBuilder::new()
         // CorpLink deployments may use certificates signed by their own CA.
@@ -231,7 +225,6 @@ fn corplink_client_builder() -> ClientBuilder {
 #[derive(Clone)]
 pub struct Client {
     conf: Config,
-    mode: ClientMode,
     cookie: Arc<CookieStoreMutex>,
     c: reqwest::Client,
     probe_client: reqwest::Client,
@@ -305,10 +298,6 @@ pub async fn get_company_url(code: &str) -> anyhow::Result<RespCompany> {
 
 impl Client {
     pub fn new(conf: Config) -> Result<Client> {
-        Self::with_mode(conf, ClientMode::Vpn)
-    }
-
-    pub fn with_mode(conf: Config, mode: ClientMode) -> Result<Client> {
         let f = conf.conf_file.clone().context("config file path missing")?;
         let interface_name = conf
             .interface_name
@@ -380,7 +369,6 @@ impl Client {
         let conf_bak = conf.clone();
         Ok(Client {
             conf,
-            mode,
             cookie: Arc::clone(&cookie_store),
             c,
             probe_client,
@@ -604,9 +592,7 @@ impl Client {
             .await
             .with_context(|| format!("request {api:?} failed"))?;
 
-        if self.mode == ClientMode::NetworkAuth {
-            resp.error_for_status_ref()?;
-        } else if !resp.status().is_success() {
+        if !resp.status().is_success() {
             let msg = format!("logout because of bad resp code: {}", resp.status());
             self.handle_logout_err(msg).await?;
         }
@@ -835,12 +821,8 @@ impl Client {
         let response = self.request::<T>(api.clone(), None).await;
         let expired = match &response {
             Ok(resp) => wifi_session_expired(resp.code),
-            Err(error) => {
-                error
-                    .downcast_ref::<reqwest::Error>()
-                    .and_then(reqwest::Error::status)
-                    == Some(reqwest::StatusCode::UNAUTHORIZED)
-            }
+            // A non-success HTTP status makes `request` log out and reset the state to Init.
+            Err(_) => self.need_login(),
         };
         if !expired {
             return response;

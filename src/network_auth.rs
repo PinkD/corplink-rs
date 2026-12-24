@@ -1,5 +1,5 @@
 use crate::{
-    client::{Client, ClientMode},
+    client::Client,
     config::Config,
     resp::{WifiSetting, WifiStatus},
 };
@@ -67,8 +67,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         conf.save().await.context("failed to save company server")?;
     }
     let account_name = conf.username.clone();
-    let mut client = Client::with_mode(conf, ClientMode::NetworkAuth)
-        .context("failed to initialize Feilian client")?;
+    let mut client = Client::new(conf).context("failed to initialize Feilian client")?;
     if client.need_login() {
         log::info!("not logged in; starting Feilian account login");
         client
