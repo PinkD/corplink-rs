@@ -363,6 +363,11 @@ graph TD;
 
 # Changelog
 
+- 0.5.7
+  - add 802.1X network credential retrieval via `network` subcommand (@Ben8368)
+  - select VPN by localized name when `en_name` is empty (@kaaaaaaang)
+  - update HTTP and cookie dependencies (@CyanTachyon)
+  - run repository-wide Rust checks on pull requests (@Ben8368)
 - 0.5.6
   - add request signing support (@fuergaosi233 @lmxx1234567)
 - 0.5.5
