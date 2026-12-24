@@ -848,7 +848,8 @@ impl Client {
                 let msg = resp
                     .message
                     .unwrap_or_else(|| "tps token check failed".to_string());
-                if self.conf.poll_tps_auth.unwrap_or(false) && (code == 3040 || msg == "用户未登录") {
+                if self.conf.poll_tps_auth.unwrap_or(false) && (code == 3040 || msg == "用户未登录")
+                {
                     bail!("tps authentication pending: {code}: {msg}");
                 }
                 bail!(msg)
@@ -1981,8 +1982,10 @@ mod tests {
     #[test]
     fn signing_preserves_unicode_cookie_bytes() {
         let client = test_client();
-        let url = reqwest::Url::parse("https://vpn.example.test/api/vpn/list?timestamp=123").unwrap();
-        let cookie = reqwest::header::HeaderValue::from_bytes("device_name=测试".as_bytes()).unwrap();
+        let url =
+            reqwest::Url::parse("https://vpn.example.test/api/vpn/list?timestamp=123").unwrap();
+        let cookie =
+            reqwest::header::HeaderValue::from_bytes("device_name=测试".as_bytes()).unwrap();
         assert!(cookie.to_str().is_err());
         let sign = client
             .sign_request(
@@ -2006,9 +2009,10 @@ mod tests {
     #[test]
     fn connect_signature_matches_synthetic_fixture_and_requires_jwt_token() {
         let client = test_client();
-        let url =
-            reqwest::Url::parse("https://node.example.test/vpn/conn?app_version=3.3.17&timestamp=123")
-                .unwrap();
+        let url = reqwest::Url::parse(
+            "https://node.example.test/vpn/conn?app_version=3.3.17&timestamp=123",
+        )
+        .unwrap();
         let token = reqwest::header::HeaderValue::from_static("synthetic.jwt.token");
         let body = r#"{"public_key":"synthetic","otp":""}"#;
         let sign = client
