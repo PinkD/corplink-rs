@@ -27,6 +27,11 @@ const URL_PING_VPN_HOST: &str = "{{url}}/vpn/ping?os={{os}}&os_version={{version
 const URL_FETCH_PEER_INFO: &str = "{{url}}/vpn/conn?app_version={{app_version}}&brand={{brand}}&build_number={{build_number}}&client_source={{client_source}}&language={{language}}&model={{model}}&os={{os}}&os_release={{os_release}}&os_version={{version}}&soc={{soc}}&timestamp={{timestamp}}";
 const URL_OPERATE_VPN: &str = "{{url}}/vpn/report?os={{os}}&os_version={{version}}";
 const URL_OTP: &str = "{{url}}/api/v2/p/otp?os={{os}}&os_version={{version}}";
+const URL_WIFI_CONFIG: &str = "{{url}}/api/v1/wifi";
+const URL_WIFI_PASSWORD: &str = "{{url}}/api/v1/wifi/password";
+const URL_WIFI_MFA_TYPE: &str = "{{url}}/api/mfa/type?mfa_scene=wifi";
+const URL_MFA_CODE_SEND: &str = "{{url}}/api/mfa/code/send";
+const URL_MFA_CODE_VERIFY: &str = "{{url}}/api/mfa/code/verify";
 // log out the current terminal so it frees the server-side session/terminal
 // quota. logout_all=false only signs out this device. responds with a 302.
 const URL_LOGOUT: &str = "{{url}}/api/logout?os={{os}}&os_version={{version}}&logout_all=false";
@@ -48,6 +53,11 @@ pub enum ApiName {
     KeepAliveVPN,
     DisconnectVPN,
     Otp,
+    WifiConfig,
+    WifiPassword,
+    WifiMfaType,
+    MfaCodeSend,
+    MfaCodeVerify,
     Logout,
 }
 
@@ -178,6 +188,11 @@ impl ApiUrl {
         api_template.insert(ApiName::KeepAliveVPN, Template::new(URL_OPERATE_VPN));
         api_template.insert(ApiName::DisconnectVPN, Template::new(URL_OPERATE_VPN));
         api_template.insert(ApiName::Otp, Template::new(URL_OTP));
+        api_template.insert(ApiName::WifiConfig, Template::new(URL_WIFI_CONFIG));
+        api_template.insert(ApiName::WifiPassword, Template::new(URL_WIFI_PASSWORD));
+        api_template.insert(ApiName::WifiMfaType, Template::new(URL_WIFI_MFA_TYPE));
+        api_template.insert(ApiName::MfaCodeSend, Template::new(URL_MFA_CODE_SEND));
+        api_template.insert(ApiName::MfaCodeVerify, Template::new(URL_MFA_CODE_VERIFY));
         api_template.insert(ApiName::Logout, Template::new(URL_LOGOUT));
 
         Ok(ApiUrl {
@@ -228,6 +243,11 @@ impl ApiUrl {
                 self.api_template[name].render(&list_vpn_param)
             }
             ApiName::Otp => self.api_template[name].render(user_param),
+            ApiName::WifiConfig => self.api_template[name].render(user_param),
+            ApiName::WifiPassword => self.api_template[name].render(user_param),
+            ApiName::WifiMfaType => self.api_template[name].render(user_param),
+            ApiName::MfaCodeSend => self.api_template[name].render(user_param),
+            ApiName::MfaCodeVerify => self.api_template[name].render(user_param),
             ApiName::Logout => self.api_template[name].render(user_param),
 
             ApiName::PingVPN => self.api_template[name].render(vpn_param),
@@ -267,5 +287,29 @@ mod tests {
         assert!(url.contains("client_source=FeiLian"));
         assert!(url.contains("os=Linux"));
         assert!(url.contains("timestamp="));
+    }
+
+    #[test]
+    fn wifi_urls_match_the_official_account_api_routes() {
+        let conf: Config = serde_json::from_value(json!({
+            "company_name": "test",
+            "username": "test",
+            "server": "https://vpn.example.com"
+        }))
+        .unwrap();
+        let api_url = ApiUrl::new(&conf).unwrap();
+
+        assert_eq!(
+            api_url.get_api_url(&ApiName::WifiConfig),
+            "https://vpn.example.com/api/v1/wifi"
+        );
+        assert_eq!(
+            api_url.get_api_url(&ApiName::WifiPassword),
+            "https://vpn.example.com/api/v1/wifi/password"
+        );
+        assert_eq!(
+            api_url.get_api_url(&ApiName::WifiMfaType),
+            "https://vpn.example.com/api/mfa/type?mfa_scene=wifi"
+        );
     }
 }

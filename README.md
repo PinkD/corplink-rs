@@ -136,6 +136,29 @@ macos 要求 tun 设备的名称满足正则表达式 `utun[0-9]*` ，因此需�
 RUST_LOG=debug ./corplink-rs config.json
 ```
 
+## 802.1X 网络认证
+
+使用 `network` 子命令复用飞连账号登录，获取员工有线网络或企业 Wi-Fi 的 802.1X 用户名和密码。命令使用配置文件中的 `company_name`、`username`、`password`、`platform` 等登录设置，与 VPN 登录流程一致，支持飞书扫码登录。服务端要求 Wi-Fi 凭据二次验证时，命令会交互式请求邮件、手机或 OTP 验证码。
+
+```bash
+# 获取有线 802.1X 用户名和密码
+corplink-rs network --type wired
+
+# 获取企业 Wi-Fi 802.1X 用户名和密码
+corplink-rs network --type wifi
+
+# 使用指定的配置文件
+corplink-rs network --config custom.json --type wifi
+```
+
+`--type`（`-t`）为必填参数，支持 `wifi` 和 `wired`。`--config`（`-c`）为可选参数，默认为 `config.json`。获取凭据时会在需要时自动完成飞连登录。
+
+在 Windows PowerShell 中将 `corplink-rs` 替换为 `.\corplink-rs.exe`。已有 VPN 配置文件也可用于此命令，无需管理员权限。
+
+获取凭据后，请在操作系统的网络设置中手动连接，按照网络管理员提供的 SSID、EAP 认证方式、CA 证书及认证服务器名称配置网络。飞连服务连接使用与 VPN 相同的证书处理方式。
+
+用户名和密码会明文显示在终端，请妥善保管。802.1X 密码不会写入配置文件。调试日志可能包含凭据，请谨慎分享。
+
 # 配置文件实例
 
 最小配置

@@ -2,6 +2,7 @@ mod api;
 mod client;
 mod config;
 mod dns;
+mod network_auth;
 mod qrcode;
 mod resp;
 mod state;
@@ -26,6 +27,7 @@ use config::{Config, WgConf};
 
 fn print_usage_and_exit(name: &str, conf: &str) {
     println!("usage:\n\t{} {}", name, conf);
+    println!("\t{} network [-c <config.json>] -t <wifi|wired>", name);
     exit(1);
 }
 
@@ -71,6 +73,11 @@ async fn run() -> Result<()> {
     // NOTE: If you want to debug, you should set `RUST_LOG` env to `debug` and run corplink-rs in root
     //  because `check_privilege` will call sudo and drop env if you're not root
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("network") {
+        return network_auth::run(&args[1..]).await;
+    }
 
     print_version();
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use cookie::Cookie as RawCookie;
 use cookie_store::{Cookie, CookieStore};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -31,6 +31,9 @@ use crate::totp::{totp_offset, TIME_STEP};
 use crate::utils;
 
 const COOKIE_FILE_SUFFIX: &str = "cookies.json";
+const SESSION_EXPIRED: i32 = 101;
+const LOGIN_REQUIRED: i32 = 3040;
+const WIFI_MFA_REQUIRED: i32 = -1001;
 const TPS_AUTH_TIMEOUT: Duration = Duration::from_secs(180);
 const TPS_AUTH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const SIGN_ROOT_KEY_VERSION: u64 = 1;
@@ -237,6 +240,29 @@ struct VpnProbeResponse {
 struct SelectedVpn {
     vpn: RespVpnInfo,
     set_cookie_headers: Vec<header::HeaderValue>,
+}
+
+fn wifi_password_from_data(data: Option<RespWifiPassword>, field: &str) -> Result<String> {
+    let password = match data {
+        Some(RespWifiPassword::Plain(password)) => Some(password),
+        Some(RespWifiPassword::Fields {
+            wifi_password,
+            wired_password,
+            password,
+        }) => match field {
+            "wifi_password" => wifi_password.or(password),
+            "wired_password" => wired_password.or(password),
+            _ => None,
+        },
+        None => None,
+    };
+    password
+        .filter(|password| !password.is_empty())
+        .context("Wi-Fi credential response did not contain a password")
+}
+
+fn wifi_session_expired(code: i32) -> bool {
+    matches!(code, SESSION_EXPIRED | LOGIN_REQUIRED)
 }
 
 unsafe impl Send for Client {}
@@ -642,6 +668,167 @@ impl Client {
 
     pub fn need_login(&self) -> bool {
         matches!(self.conf.state.as_ref(), None | Some(State::Init))
+    }
+
+    /// Fetch the account's 802.1X settings from the Feilian service.
+    pub async fn get_wifi_config(&mut self) -> Result<RespWifiConfig> {
+        let resp = self
+            .request_wifi_resource::<RespWifiConfig>(ApiName::WifiConfig)
+            .await?;
+        match resp.code {
+            0 => resp
+                .data
+                .context("Wi-Fi configuration response missing data"),
+            _ => bail!(resp
+                .message
+                .unwrap_or_else(|| format!("Wi-Fi configuration request failed ({})", resp.code))),
+        }
+    }
+
+    /// Fetch Wi-Fi credentials. If Feilian requires a Wi-Fi MFA challenge, complete it
+    /// interactively and retry. Some tenants intentionally return the credential in the
+    /// Wi-Fi configuration only after that challenge, matching the official client.
+    pub async fn get_wifi_password(
+        &mut self,
+        field: &str,
+        config_fallback: Option<&str>,
+    ) -> Result<String> {
+        ensure!(
+            matches!(field, "wifi_password" | "wired_password"),
+            "invalid Wi-Fi credential selector"
+        );
+        let resp = self
+            .request_wifi_resource::<RespWifiPassword>(ApiName::WifiPassword)
+            .await?;
+        match resp.code {
+            0 => return wifi_password_from_data(resp.data, field),
+            WIFI_MFA_REQUIRED => self.verify_wifi_mfa().await?,
+            code => bail!(resp
+                .message
+                .unwrap_or_else(|| format!("Wi-Fi credential request failed ({code})"))),
+        }
+
+        let resp = self
+            .request_wifi_resource::<RespWifiPassword>(ApiName::WifiPassword)
+            .await?;
+        match resp.code {
+            0 => wifi_password_from_data(resp.data, field),
+            WIFI_MFA_REQUIRED => config_fallback
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .context("Wi-Fi MFA succeeded but the server did not release credentials"),
+            code => bail!(resp
+                .message
+                .unwrap_or_else(|| format!("Wi-Fi credential request failed ({code})"))),
+        }
+    }
+
+    async fn verify_wifi_mfa(&mut self) -> Result<()> {
+        let resp = self
+            .request::<RespWifiMfaType>(ApiName::WifiMfaType, None)
+            .await?;
+        ensure!(
+            resp.code == 0,
+            "could not load Wi-Fi MFA methods: {}",
+            resp.message
+                .unwrap_or_else(|| format!("code {}", resp.code))
+        );
+        let data = resp
+            .data
+            .context("Wi-Fi MFA methods response missing data")?;
+        let methods: Vec<_> = data
+            .types
+            .or(data.wifi_types)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|method| matches!(method.as_str(), "email" | "mobile" | "otp"))
+            .collect();
+        ensure!(
+            !methods.is_empty(),
+            "Wi-Fi credentials require MFA; the available methods need the official Feilian app"
+        );
+        println!("Wi-Fi credentials require an additional verification step.");
+        for (index, method) in methods.iter().enumerate() {
+            println!("  {}. {method}", index + 1);
+        }
+        println!("Choose an MFA method (press Enter for 1):");
+        let selection = utils::read_line().await?;
+        let index = if selection.trim().is_empty() {
+            0
+        } else {
+            selection
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .and_then(|value| value.checked_sub(1))
+                .context("enter the number shown for an MFA method")?
+        };
+        let method = methods
+            .get(index)
+            .context("MFA method selection is out of range")?;
+        if method == "email" || method == "mobile" {
+            let mut body = Map::new();
+            body.insert("mfa_scene".into(), json!("wifi"));
+            body.insert("code_type".into(), json!(method));
+            let sent = self
+                .request::<Value>(ApiName::MfaCodeSend, Some(body))
+                .await?;
+            ensure!(
+                sent.code == 0,
+                "failed to send Wi-Fi verification code: {}",
+                sent.message
+                    .unwrap_or_else(|| format!("code {}", sent.code))
+            );
+            println!("Enter the Wi-Fi verification code sent by {method}:");
+        } else {
+            println!("Enter your current Wi-Fi OTP code:");
+        }
+        let code = utils::read_line().await?;
+        let code = code.trim();
+        ensure!(!code.is_empty(), "verification code is empty");
+
+        let mut body = Map::new();
+        body.insert("mfa_scene".into(), json!("wifi"));
+        body.insert("code".into(), json!(code));
+        body.insert("code_type".into(), json!(method));
+        let verified = self
+            .request::<Value>(ApiName::MfaCodeVerify, Some(body))
+            .await?;
+        ensure!(
+            verified.code == 0,
+            "Wi-Fi MFA verification failed: {}",
+            verified
+                .message
+                .unwrap_or_else(|| format!("code {}", verified.code))
+        );
+        Ok(())
+    }
+
+    async fn relogin_for_wifi(&mut self) -> Result<()> {
+        log::info!("Feilian session expired; signing in again for 802.1X configuration");
+        self.change_state(State::Init)
+            .await
+            .context("failed to reset Feilian login state")?;
+        self.login()
+            .await
+            .context("Feilian account re-login failed")
+    }
+
+    async fn request_wifi_resource<T: DeserializeOwned + fmt::Debug>(
+        &mut self,
+        api: ApiName,
+    ) -> Result<Resp<T>> {
+        let response = self.request::<T>(api.clone(), None).await;
+        let expired = match &response {
+            Ok(resp) => wifi_session_expired(resp.code),
+            // A non-success HTTP status makes `request` log out and reset the state to Init.
+            Err(_) => self.need_login(),
+        };
+        if !expired {
+            return response;
+        }
+        self.relogin_for_wifi().await?;
+        self.request::<T>(api, None).await
     }
 
     async fn check_tps_token(&mut self, token: &String) -> Result<String> {
@@ -1054,7 +1241,7 @@ impl Client {
             .await?;
         match resp.code {
             0 => resp.data.context("list vpn response missing data"),
-            101 => {
+            SESSION_EXPIRED => {
                 let msg = resp
                     .message
                     .unwrap_or_else(|| "logout required".to_string());
@@ -1310,7 +1497,7 @@ impl Client {
             .await?;
         match resp.code {
             0 => resp.data.context("connect vpn response missing data"),
-            101 => {
+            SESSION_EXPIRED => {
                 let msg = resp
                     .message
                     .unwrap_or_else(|| "logout required".to_string());
@@ -1700,12 +1887,67 @@ mod tests {
 
     use super::{
         encode_sign_header, hkdf_sha256, merge_additional_routes, resolve_additional_domains,
-        Client, ReqwestCookieStore,
+        wifi_password_from_data, Client, ReqwestCookieStore,
     };
     use crate::api::ApiUrl;
     use crate::config::Config;
     use crate::resp::RespVpnInfo;
     use crate::utils::apply_route_filters;
+
+    #[test]
+    fn wifi_session_expiry_uses_response_codes() {
+        for (code, expired) in [(101, true), (3040, true), (-1001, false), (0, false)] {
+            assert_eq!(super::wifi_session_expired(code), expired);
+        }
+    }
+
+    #[test]
+    fn wifi_password_response_selects_the_requested_network_credential() {
+        let data = json!({
+            "wifi_password": "employee-wifi-secret",
+            "wired_password": "employee-wired-secret"
+        });
+        assert_eq!(
+            wifi_password_from_data(
+                Some(serde_json::from_value(data.clone()).unwrap()),
+                "wifi_password"
+            )
+            .unwrap(),
+            "employee-wifi-secret"
+        );
+        assert_eq!(
+            wifi_password_from_data(
+                Some(serde_json::from_value(data).unwrap()),
+                "wired_password"
+            )
+            .unwrap(),
+            "employee-wired-secret"
+        );
+    }
+
+    #[test]
+    fn wifi_password_response_rejects_missing_credentials() {
+        assert!(wifi_password_from_data(
+            Some(serde_json::from_value(json!({})).unwrap()),
+            "wifi_password"
+        )
+        .is_err());
+        assert!(wifi_password_from_data(None, "wired_password").is_err());
+    }
+
+    #[test]
+    fn wifi_password_response_accepts_plain_and_generic_passwords() {
+        for data in [json!("secret"), json!({"password": "secret"})] {
+            assert_eq!(
+                wifi_password_from_data(
+                    Some(serde_json::from_value(data).unwrap()),
+                    "wifi_password"
+                )
+                .unwrap(),
+                "secret"
+            );
+        }
+    }
 
     #[test]
     fn hkdf_sha256_matches_rfc5869_case_1() {
